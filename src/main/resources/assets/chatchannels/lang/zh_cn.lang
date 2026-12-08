@@ -1,0 +1,6 @@
+chatchannels.tab.all=全部
+chatchannels.tab.player=玩家
+chatchannels.tab.system=系统
+chatchannels.msg.channel=聊天频道：%s
+key.chatchannels.cycle=切换聊天频道
+key.categories.chatchannels=聊天频道

@@ -1,0 +1,6 @@
+chatchannels.tab.all=All
+chatchannels.tab.player=Player
+chatchannels.tab.system=System
+chatchannels.msg.channel=Chat channel: %s
+key.chatchannels.cycle=Cycle chat channel
+key.categories.chatchannels=Chat Channels

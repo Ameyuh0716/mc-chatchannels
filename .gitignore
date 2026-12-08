@@ -1,0 +1,25 @@
+# Gradle / build output
+build/
+run/
+.gradle/
+gradle-dist/
+out/
+bin/
+*.log
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.classpath
+.project
+.settings/
+*.launch
+
+# macOS
+.DS_Store
+
+# Local release jars (published via GitHub Releases)
+/*.jar
