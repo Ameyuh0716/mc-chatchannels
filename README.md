@@ -9,7 +9,7 @@ Client-side chat channel tabs for Minecraft 1.12.2 — split the chat box into *
 | 用途 | 名称 |
 |---|---|
 | 中文名 | 聊天频道 |
-| 本地构建产物 | `[聊天频道]ChatChannels-1.2.1.jar` |
+| 本地构建产物 | `[雨模组][聊天频道]ChatChannels-1.2.1.jar` |
 | GitHub Release 资产 | `ChatChannels-1.2.1.jar`（GitHub 资产名不支持中文，会自动剥离） |
 
 ## 功能 / Features
@@ -54,7 +54,7 @@ export JAVA_HOME=/path/to/jdk8      # 必须 JDK 8，自带 javac
 ./gradlew build --offline
 ```
 
-产物在 `build/libs/[聊天频道]ChatChannels-1.2.1.jar`。
+产物在 `build/libs/[雨模组][聊天频道]ChatChannels-1.2.1.jar`。
 
 > 构建时 `gradle.properties` 必须带 `-Dfile.encoding=UTF-8`，否则中文产物名会乱码。
 

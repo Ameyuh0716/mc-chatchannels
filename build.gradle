@@ -13,7 +13,7 @@ apply plugin: 'eclipse'
 
 version = '1.2.1'
 group = 'com.ameyuh.chatchannels'
-archivesBaseName = '[聊天频道]ChatChannels'
+archivesBaseName = '[雨模组][聊天频道]ChatChannels'
 
 sourceCompatibility = targetCompatibility = compileJava.sourceCompatibility = compileJava.targetCompatibility = '1.8'
 
