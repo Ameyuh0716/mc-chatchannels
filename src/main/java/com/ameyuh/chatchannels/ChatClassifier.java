@@ -122,8 +122,15 @@ public class ChatClassifier {
         return false;
     }
 
-    /** 在线玩家名 + 显示名，已转小写。 */
+    /** 在线玩家名 + 显示名，已转小写。名单 1 秒内复用缓存，避免逐行重建。 */
+    private static List<String> cachedNames = null;
+    private static long cachedNamesAt;
+
     private static List<String> onlineNames() {
+        long now = System.currentTimeMillis();
+        if (cachedNames != null && now - cachedNamesAt < 1000L) {
+            return cachedNames;
+        }
         Minecraft mc = Minecraft.getMinecraft();
         NetHandlerPlayClient handler = mc.getConnection();
         if (handler == null) {
@@ -148,6 +155,8 @@ public class ChatClassifier {
         } catch (Throwable ignored) {
             return Collections.emptyList();
         }
+        cachedNames = names;
+        cachedNamesAt = now;
         return names;
     }
 

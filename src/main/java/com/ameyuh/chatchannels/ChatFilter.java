@@ -3,6 +3,8 @@ package com.ameyuh.chatchannels;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.ChatLine;
 import net.minecraft.client.gui.GuiNewChat;
+import net.minecraft.client.gui.GuiUtilRenderComponents;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.text.ITextComponent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
@@ -10,10 +12,11 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * 频道过滤：每帧把绘制列表整体改写成「只含当前频道」的样子。
@@ -22,7 +25,13 @@ import java.util.List;
  * 「年龄超过 200 tick」从两个列表里就地删行，位置不可预知。任何
  * 「头部加 N 行 / 尾部裁 N 行」的推算都会被这种删除打乱，进而串频道、吞行。
  * 所以这里每帧都从 chatLines + MIRROR 完整派生绘制列表（全等长、全有序），
- * 不保留跨帧的绘制列表状态。重建开销是 100 次 setChatLine，可忽略。
+ * 不保留跨帧的绘制列表状态。
+ *
+ * 性能（1.3.3）：派生不再走原版 setChatLine（每次调用都会重新拆行、
+ * 一次切频道等于上百次文本拆行），而是按消息 ChatLine 缓存拆行结果，
+ * 重写退化为纯引用搬运。缓存随消息被裁自动释放（弱引用），
+ * 聊天宽度 / 缩放变化时整体失效。切回「全部」也不再调原版 refreshChat，
+ * 同样走缓存重写，避免一次全量重拆。
  */
 public class ChatFilter {
     private static final Logger LOGGER = LogManager.getLogger(ChatChannels.MODID);
@@ -41,10 +50,13 @@ public class ChatFilter {
     /** 已经收到、但还没在 chatLines 里对上号的消息，最新在末尾。 */
     private static final LinkedList<Record> PENDING = new LinkedList<Record>();
 
+    /** 拆行缓存：消息 ChatLine → 绘制行列表（p1..pN 视觉顺序），键弱引用。 */
+    private static final Map<Object, List<Object>> SPLIT_CACHE = new WeakHashMap<Object, List<Object>>();
+    private static int cacheWidth = -1;
+    private static float cacheScale = -1.0F;
+
     private static Field fieldAll;
     private static Field fieldDrawn;
-    private static Method mSetChatLine;
-    private static Method mRefreshChat;
     private static boolean resolved;
     private static boolean broken;
 
@@ -117,131 +129,97 @@ public class ChatFilter {
         int flags = sync(all);
         Channel target = ChannelConfig.channel;
         boolean switching = target != applied;
-        if (switching) {
-            flags |= CH_RESET;
-        }
 
         if (target == Channel.ALL) {
-            if (applied != null && applied != Channel.ALL) {
-                refresh(chat);
+            if (switching) {
+                // 从过滤频道切回全部：drawn 里缺被滤掉的行，按缓存整体重建
+                int shown = rewrite(drawn, all, Channel.ALL);
+                LOGGER.info("channel -> ALL : chatLines={} shown={}", all.size(), shown);
             }
             applied = Channel.ALL;
             return;
         }
 
-        if (flags == CH_NONE) {
-            applied = target;
+        // 过滤频道：切过来、或有新消息/行被裁，才需要重写
+        if (!switching && flags == CH_NONE) {
             return;
         }
-
-        if ((flags & CH_RESET) != 0) {
-            refresh(chat);
-            List<?> fresh = drawnLines(chat);
-            if (fresh == null) {
-                return;
-            }
-            applyAll(fresh, all, chat, target);
-            applied = target;
-            if (switching) {
-                LOGGER.info("channel -> {} : chatLines={} shown={}", target, all.size(), fresh.size());
-            }
-            return;
-        }
-
-        // 有新行或行被原版按年龄裁掉：绘制列表整体重写，避免任何下标错位
-        if (!canSync()) {
-            refresh(chat);
-            List<?> fresh = drawnLines(chat);
-            if (fresh == null) {
-                return;
-            }
-            applyAll(fresh, all, chat, target);
-            applied = target;
-            return;
-        }
-        rewrite(drawn, all, target);
+        int shown = rewrite(drawn, all, target);
         applied = target;
-    }
-
-    private static boolean canSync() {
-        return mSetChatLine != null && mRefreshChat != null;
-    }
-
-    private static void refresh(GuiNewChat chat) {
-        if (mRefreshChat == null) {
-            return;
+        if (switching) {
+            LOGGER.info("channel -> {} : chatLines={} shown={}", target, all.size(), shown);
         }
-        try {
-            mRefreshChat.invoke(chat);
-        } catch (Throwable t) {
-            broken = true;
-            LOGGER.warn("refreshChat failed, channel filtering disabled", t);
-        }
-    }
-
-    /** 切频道：原版重建后两边等长同序，按 MIRROR 逐行剔除。 */
-    private static void applyAll(List<?> drawn, List<?> all, GuiNewChat chat, Channel target) {
-        if (drawn.size() == all.size() && MIRROR.size() == all.size()) {
-            if (countVisible(target) == 0) {
-                drawn.clear();
-                return;
-            }
-            for (int i = all.size() - 1; i >= 0; i--) {
-                if (MIRROR.get(i) != target) {
-                    drawn.remove(i);
-                }
-            }
-            return;
-        }
-        rewrite(drawn, all, target);
     }
 
     /**
-     * 用 chatLines + MIRROR 整体重写绘制列表。
-     * chatLines 里最新的在前，而 setChatLine 是 add(0, ...)，
-     * 所以必须从尾部往头部倒着塞，塞完顺序才和 chatLines 一致。
+     * 取一条消息的绘制行（带缓存）。键是 chatLines 里的消息 ChatLine，
+     * 消息被裁掉后缓存条目随弱引用自动消失。
      */
-    private static void rewrite(List<?> drawn, List<?> all, Channel target) {
-        if (mSetChatLine == null) {
-            return;
+    private static List<Object> partsOf(Object line) {
+        List<Object> cached = SPLIT_CACHE.get(line);
+        if (cached != null) {
+            return cached;
         }
+        GuiNewChat chat = currentChat();
+        Minecraft mc = Minecraft.getMinecraft();
+        List<Object> parts = new ArrayList<Object>();
         try {
-            drawn.clear();
-            if (MIRROR.size() != all.size()) {
-                for (int i = all.size() - 1; i >= 0; i--) {
+            float scale = chat.getChatScale();
+            if (scale <= 0.0F) {
+                scale = 1.0F;
+            }
+            int width = MathHelper.floor((float) chat.getChatWidth() / scale);
+            if (width != cacheWidth || scale != cacheScale) {
+                SPLIT_CACHE.clear();
+                cacheWidth = width;
+                cacheScale = scale;
+            }
+            ChatLine message = (ChatLine) line;
+            List<ITextComponent> split = GuiUtilRenderComponents.splitText(
+                    message.getChatComponent(), width, mc.fontRenderer, false, false);
+            for (ITextComponent part : split) {
+                parts.add(new ChatLine(message.getUpdatedCounter(), part, 0));
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("splitting chat line failed, showing raw message", t);
+            parts.add(line);
+        }
+        SPLIT_CACHE.put(line, parts);
+        return parts;
+    }
+
+    /**
+     * 用 chatLines + MIRROR 整体重写绘制列表，返回写进的视觉行数。
+     * 绘制列表最新在下标 0；从新到旧遍历消息、每条消息从最后一行到第一行
+     * 依次追加到末尾，一次成型，与原版逐行 add(0, ...) 的顺序完全一致。
+     */
+    private static int rewrite(List<?> drawn, List<?> all, Channel target) {
+        try {
+            ArrayList<Object> out = new ArrayList<Object>(all.size());
+            for (int i = 0; i < all.size(); i++) {
+                if (target != Channel.ALL) {
                     Channel channel = (i < MIRROR.size()) ? MIRROR.get(i) : guess(all.get(i));
-                    if (channel == target) {
-                        push(drawn, all.get(i));
+                    if (channel != target) {
+                        continue;
                     }
                 }
-                return;
-            }
-            for (int i = all.size() - 1; i >= 0; i--) {
-                if (MIRROR.get(i) == target) {
-                    push(drawn, all.get(i));
+                List<Object> parts = partsOf(all.get(i));
+                for (int k = parts.size() - 1; k >= 0; k--) {
+                    out.add(parts.get(k));
                 }
             }
+            drawn.clear();
+            // List<?> 的通配符捕获不接受 addAll，这里元素只会是 ChatLine，强转安全
+            @SuppressWarnings({"unchecked", "rawtypes"})
+            List rawDrawn = (List) drawn;
+            rawDrawn.addAll(out);
+            return out.size();
         } catch (Throwable t) {
             broken = true;
             LOGGER.warn("rewriting chat lines failed, channel filtering disabled", t);
             drawn.clear();
+            return 0;
         }
-    }
-
-    private static void push(List<?> drawn, Object line) throws Exception {
-        ChatLine chatLine = (ChatLine) line;
-        mSetChatLine.invoke(currentChat(), chatLine.getChatComponent(), Integer.valueOf(0),
-                Integer.valueOf(chatLine.getUpdatedCounter()), Boolean.TRUE);
-    }
-
-    private static int countVisible(Channel target) {
-        int n = 0;
-        for (int i = 0; i < MIRROR.size(); i++) {
-            if (MIRROR.get(i) == target) {
-                n++;
-            }
-        }
-        return n;
     }
 
     /** 让 MIRROR 跟上 chatLines 的变化。 */
@@ -401,17 +379,9 @@ public class ChatFilter {
         resolved = true;
         fieldAll = findField("field_146252_h", "chatLines");
         fieldDrawn = findField("field_146253_i", "drawnChatLines");
-        mSetChatLine = findMethod("func_146237_a", "setChatLine", ITextComponent.class,
-                Integer.TYPE, Integer.TYPE, Boolean.TYPE);
-        mRefreshChat = findMethod("func_146245_b", "refreshChat");
         if (fieldAll == null || fieldDrawn == null) {
             broken = true;
             LOGGER.warn("GuiNewChat chat line fields not found, channel filtering disabled");
-            return false;
-        }
-        if (mSetChatLine == null || mRefreshChat == null) {
-            broken = true;
-            LOGGER.warn("GuiNewChat chat methods not found, channel filtering disabled");
             return false;
         }
         return true;
@@ -449,24 +419,6 @@ public class ChatFilter {
             }
             field.setAccessible(true);
             return field;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static Method findMethod(String srgName, String mcpName, Class<?>... params) {
-        Method method = declaredMethod(srgName, params);
-        if (method == null) {
-            method = declaredMethod(mcpName, params);
-        }
-        return method;
-    }
-
-    private static Method declaredMethod(String name, Class<?>... params) {
-        try {
-            Method method = GuiNewChat.class.getDeclaredMethod(name, params);
-            method.setAccessible(true);
-            return method;
         } catch (Throwable ignored) {
             return null;
         }
