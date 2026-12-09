@@ -9,8 +9,8 @@ Client-side chat channel tabs for Minecraft 1.12.2 — split the chat box into *
 | 用途 | 名称 |
 |---|---|
 | 中文名 | 聊天频道 |
-| 本地构建产物 | `[雨模组][聊天频道]ChatChannels-1.2.1.jar` |
-| GitHub Release 资产 | `ChatChannels-1.2.1.jar`（GitHub 资产名不支持中文，会自动剥离） |
+| 本地构建产物 | `[雨模组][聊天频道]ChatChannels-1.3.0.jar` |
+| GitHub Release 资产 | `ChatChannels-1.3.0.jar`（GitHub 资产名不支持中文，会自动剥离） |
 
 ## 功能 / Features
 
@@ -25,7 +25,9 @@ Client-side chat channel tabs for Minecraft 1.12.2 — split the chat box into *
 - `ChatType.CHAT` → 玩家聊天
 - 其余系统消息 → 系统频道
 - 动作栏（action bar）消息不进聊天栏，直接忽略
-- 形如 `<玩家名> 内容` 的系统消息默认也认作玩家聊天（部分服务器用 tellraw 转发聊天），可在配置里关掉：`detectAngleBracketChat=false`
+- 形如 `<玩家名> 内容` 的系统消息默认也认作玩家聊天（部分服务器用 tellraw 转发聊天）
+- 中文服务器常见样式会按多个特征判定：`[Lv:4882]` / `【LV.12】` 等级标签 → 玩家；`被○○撂了` / `夺得` / `有奖` / `获得` / `公告` 等系统动词优先生效 → 系统；带称号装饰且含发言冒号 → 玩家；折行后半段的纯口语句子（疑问词或句末标点）→ 玩家
+- 判定开关：`detectAngleBracketChat` / `detectLevelTagChat` / `detectDecorChat` / `detectPlainChat`
 
 ## 配置 / Config
 
@@ -36,6 +38,9 @@ Client-side chat channel tabs for Minecraft 1.12.2 — split the chat box into *
 | `channel` | `ALL` | 当前频道，可选 `ALL` / `PLAYER` / `SYSTEM` |
 | `showTabs` | `true` | 是否显示频道按钮 |
 | `detectAngleBracketChat` | `true` | 把 `<名字> 内容` 形式的系统消息当作玩家聊天 |
+| `detectLevelTagChat` | `true` | 把以 `[Lv:4882]` / `【LV.12】` 开头的消息当作玩家聊天 |
+| `detectDecorChat` | `true` | 带称号装饰且含发言冒号的消息当作玩家聊天 |
+| `detectPlainChat` | `true` | 折行后的纯口语句子（疑问词/句末标点）当作玩家聊天 |
 | `tabX` | `4` | 按钮条水平偏移，正数向右 |
 | `tabY` | `0` | 按钮条垂直偏移，正数向下 |
 
@@ -44,7 +49,7 @@ Client-side chat channel tabs for Minecraft 1.12.2 — split the chat box into *
 ## 安装 / Install
 
 1. 装好 Minecraft Forge 1.12.2（14.23.5.2860 已验证）
-2. 把 `ChatChannels-1.2.1.jar` 放进 `.minecraft/mods`
+2. 把 `ChatChannels-1.3.0.jar` 放进 `.minecraft/mods`
 3. **mods 目录里不要同时存在两份 `chatchannels` 的 jar**，同 modid 重复会让 Forge 拒启
 
 ## 从源码构建 / Build
@@ -54,9 +59,14 @@ export JAVA_HOME=/path/to/jdk8      # 必须 JDK 8，自带 javac
 ./gradlew build --offline
 ```
 
-产物在 `build/libs/[雨模组][聊天频道]ChatChannels-1.2.1.jar`。
+产物在 `build/libs/[雨模组][聊天频道]ChatChannels-1.3.0.jar`。
 
 > 构建时 `gradle.properties` 必须带 `-Dfile.encoding=UTF-8`，否则中文产物名会乱码。
+
+## 已知行为 / Known behaviour
+
+- 原版 `ChatLine` 带 counter，`updateLineWidths` 会按「年龄超过 200 tick」从两个列表里**就地**删行，位置不可预知。因此本 mod **每帧整体重写绘制列表**，不做任何增量推算——这样多行消息、满 100 行、行龄裁剪、来回切频道都不会串频道或吞行
+- 重建开销为每次 ≤100 次 `setChatLine` 调用，在可控范围内
 
 ## 排查 / Troubleshooting
 

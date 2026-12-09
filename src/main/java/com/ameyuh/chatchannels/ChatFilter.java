@@ -18,19 +18,20 @@ import java.util.LinkedList;
 import java.util.List;
 
 /**
- * 频道过滤：把 GuiNewChat 的「绘制列表」按频道重建。
+ * 频道过滤：每帧把绘制列表整体改写成「只含当前频道」的样子。
  *
- * 关键点：不依赖原版两个 List 等长，也不依赖消息插入顺序。
- * MIRROR 与 chatLines 逐行对齐地记录每行属于哪个频道，
- * 绘制列表完全由 chatLines + MIRROR 派生出来，
- * 因此多行消息、100 行上限裁剪、别的 mod 直接往聊天栏塞内容都不会错位。
+ * 为什么不用增量方案：原版每个 ChatLine 带 counter，updateLineWidths 会按
+ * 「年龄超过 200 tick」从两个列表里就地删行，位置不可预知。任何
+ * 「头部加 N 行 / 尾部裁 N 行」的推算都会被这种删除打乱，进而串频道、吞行。
+ * 所以这里每帧都从 chatLines + MIRROR 完整派生绘制列表（全等长、全有序），
+ * 不保留跨帧的绘制列表状态。重建开销是 100 次 setChatLine，可忽略。
  */
 public class ChatFilter {
     private static final Logger LOGGER = LogManager.getLogger(ChatChannels.MODID);
 
     private static final int MAX_PENDING = 128;
     private static final int CH_NONE = 0;
-    private static final int CH_HEAD = 1;
+    private static final int CH_CHANGE = 1;
     private static final int CH_RESET = 2;
 
     /** 与 chatLines 逐行对齐的频道表，下标 0 = 最新一行。 */
@@ -41,12 +42,12 @@ public class ChatFilter {
     private static Field fieldAll;
     private static Field fieldDrawn;
     private static Method mSetChatLine;
+    private static Method mRefreshChat;
     private static boolean resolved;
     private static boolean broken;
 
     private static int lastSize = -1;
     private static Object lastHead;
-    private static int headAdded;
     private static Channel applied;
     private static boolean loggedHook;
 
@@ -144,6 +145,7 @@ public class ChatFilter {
             applied = Channel.ALL;
             return;
         }
+
         if (flags == CH_NONE) {
             applied = target;
             return;
@@ -163,15 +165,31 @@ public class ChatFilter {
             return;
         }
 
-        if ((flags & CH_HEAD) != 0) {
-            dropHead(drawn, target);
+        // 有新行或行被原版按年龄裁掉：绘制列表整体重写，避免任何下标错位
+        if (!canSync()) {
+            refresh(chat);
+            List<?> fresh = drawnLines(chat);
+            if (fresh == null) {
+                return;
+            }
+            applyAll(fresh, all, chat, target);
+            applied = target;
+            return;
         }
+        rewrite(drawn, all, target);
         applied = target;
     }
 
+    private static boolean canSync() {
+        return mSetChatLine != null && mRefreshChat != null;
+    }
+
     private static void refresh(GuiNewChat chat) {
+        if (mRefreshChat == null) {
+            return;
+        }
         try {
-            chat.refreshChat();
+            mRefreshChat.invoke(chat);
         } catch (Throwable t) {
             broken = true;
             LOGGER.warn("refreshChat failed, channel filtering disabled", t);
@@ -181,6 +199,10 @@ public class ChatFilter {
     /** 切频道：原版重建后两边等长同序，按 MIRROR 逐行剔除。 */
     private static void applyAll(List<?> drawn, List<?> all, GuiNewChat chat, Channel target) {
         if (drawn.size() == all.size() && MIRROR.size() == all.size()) {
+            if (countVisible(target) == 0) {
+                drawn.clear();
+                return;
+            }
             for (int i = all.size() - 1; i >= 0; i--) {
                 if (MIRROR.get(i) != target) {
                     drawn.remove(i);
@@ -188,49 +210,55 @@ public class ChatFilter {
             }
             return;
         }
-        rebuild(chat, drawn, all, target);
+        rewrite(drawn, all, target);
     }
 
-    /** 兜底：自己按 MIRROR 重建绘制列表，完全不看原版是否等长。 */
-    private static void rebuild(GuiNewChat chat, List<?> drawn, List<?> all, Channel target) {
+    /**
+     * 用 chatLines + MIRROR 整体重写绘制列表。
+     * chatLines 里最新的在前，而 setChatLine 是 add(0, ...)，
+     * 所以必须从尾部往头部倒着塞，塞完顺序才和 chatLines 一致。
+     */
+    private static void rewrite(List<?> drawn, List<?> all, Channel target) {
         if (mSetChatLine == null) {
-            refresh(chat);
             return;
         }
         try {
             drawn.clear();
-            for (int i = all.size() - 1; i >= 0; i--) {
-                if (i >= MIRROR.size() || MIRROR.get(i) != target) {
-                    continue;
+            if (MIRROR.size() != all.size()) {
+                for (int i = all.size() - 1; i >= 0; i--) {
+                    Channel channel = (i < MIRROR.size()) ? MIRROR.get(i) : guess(all.get(i));
+                    if (channel == target) {
+                        push(drawn, all.get(i));
+                    }
                 }
-                ChatLine line = (ChatLine) all.get(i);
-                mSetChatLine.invoke(chat, line.getChatComponent(), Integer.valueOf(0),
-                        Integer.valueOf(line.getUpdatedCounter()), Boolean.TRUE);
+                return;
+            }
+            for (int i = all.size() - 1; i >= 0; i--) {
+                if (MIRROR.get(i) == target) {
+                    push(drawn, all.get(i));
+                }
             }
         } catch (Throwable t) {
             broken = true;
-            LOGGER.warn("rebuilding chat lines failed, channel filtering disabled", t);
-            refresh(chat);
+            LOGGER.warn("rewriting chat lines failed, channel filtering disabled", t);
+            drawn.clear();
         }
     }
 
-    /** 新消息是原版直接插到列表头部的，只按数量剔除头部这一段。 */
-    private static void dropHead(List<?> drawn, Channel target) {
-        int drop = 0;
-        for (int i = 0; i < headAdded && i < MIRROR.size(); i++) {
-            if (MIRROR.get(i) != target) {
-                drop++;
+    private static void push(List<?> drawn, Object line) throws Exception {
+        ChatLine chatLine = (ChatLine) line;
+        mSetChatLine.invoke(currentChat(), chatLine.getChatComponent(), Integer.valueOf(0),
+                Integer.valueOf(chatLine.getUpdatedCounter()), Boolean.TRUE);
+    }
+
+    private static int countVisible(Channel target) {
+        int n = 0;
+        for (int i = 0; i < MIRROR.size(); i++) {
+            if (MIRROR.get(i) == target) {
+                n++;
             }
         }
-        if (drop <= 0) {
-            return;
-        }
-        if (drop > drawn.size()) {
-            drop = drawn.size();
-        }
-        for (int i = 0; i < drop; i++) {
-            drawn.remove(0);
-        }
+        return n;
     }
 
     /** 让 MIRROR 跟上 chatLines 的变化。 */
@@ -252,33 +280,33 @@ public class ChatFilter {
             rebuildMirror(all);
             lastSize = size;
             lastHead = head;
-            headAdded = 0;
             return CH_RESET;
         }
         // 上一帧的最新行在新表里的下标 = 这次插到头部的新行数。
-        // 聊天栏满 100 行时是「头部加 n、尾部裁 n」，长度不变，靠这一招才能算准。
+        // 不用长度差：原版按行龄裁行会让长度保持不变甚至反向变化。
         int added = indexOf(all, lastHead);
         if (added < 0) {
+            // 旧头被原版按年龄删掉了：重新按文本推断整表
             rebuildMirror(all);
             lastSize = size;
             lastHead = head;
-            headAdded = 0;
             return CH_RESET;
         }
         if (added == 0) {
-            // 头部没变，只可能是尾部被裁
-            trimTail(lastSize - size);
+            // 头部没变，只可能是中间/尾部有行被裁
+            MIRROR.clear();
+            for (int i = 0; i < all.size(); i++) {
+                MIRROR.add(guess(all.get(i)));
+            }
             lastSize = size;
             lastHead = head;
-            headAdded = 0;
-            return CH_NONE;
+            return CH_CHANGE;
         }
         assignHead(all, added);
         trimTail(lastSize - (size - added));
         lastSize = size;
         lastHead = head;
-        headAdded = added;
-        return CH_HEAD;
+        return CH_CHANGE;
     }
 
     private static int indexOf(List<?> list, Object target) {
@@ -375,9 +403,15 @@ public class ChatFilter {
         fieldDrawn = findField("field_146253_i", "drawnChatLines");
         mSetChatLine = findMethod("func_146237_a", "setChatLine", ITextComponent.class,
                 Integer.TYPE, Integer.TYPE, Boolean.TYPE);
+        mRefreshChat = findMethod("func_146245_b", "refreshChat");
         if (fieldAll == null || fieldDrawn == null) {
             broken = true;
             LOGGER.warn("GuiNewChat chat line fields not found, channel filtering disabled");
+            return false;
+        }
+        if (mSetChatLine == null || mRefreshChat == null) {
+            broken = true;
+            LOGGER.warn("GuiNewChat chat methods not found, channel filtering disabled");
             return false;
         }
         return true;

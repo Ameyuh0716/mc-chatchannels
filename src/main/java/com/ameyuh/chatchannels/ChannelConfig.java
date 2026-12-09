@@ -14,6 +14,9 @@ public class ChannelConfig {
     public static Channel channel = Channel.ALL;
     public static boolean showTabs = true;
     public static boolean detectAngleBracketChat = true;
+    public static boolean detectLevelTagChat = true;
+    public static boolean detectDecorChat = true;
+    public static boolean detectPlainChat = true;
     public static int tabX = 2;
     public static int tabY = 0;
 
@@ -28,6 +31,12 @@ public class ChannelConfig {
                 "Show the three channel tabs while the chat box is open");
         detectAngleBracketChat = config.getBoolean("detectAngleBracketChat", CAT, true,
                 "Treat server messages shaped like <name> text as player chat");
+        detectLevelTagChat = config.getBoolean("detectLevelTagChat", CAT, true,
+                "Treat messages starting with a level tag such as [Lv:4882] or [LV.12] as player chat");
+        detectDecorChat = config.getBoolean("detectDecorChat", CAT, true,
+                "Treat messages with title or guild decoration plus a speech colon as player chat");
+        detectPlainChat = config.getBoolean("detectPlainChat", CAT, true,
+                "Treat short plain sentences (question words or ending punctuation) as player chat");
         tabX = config.getInt("tabX", CAT, 4, 0, 4000,
                 "Distance in pixels from the left edge of the screen");
         tabY = config.getInt("tabY", CAT, 0, -200, 200,
