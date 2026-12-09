@@ -27,19 +27,24 @@ import java.util.WeakHashMap;
  * 所以这里每帧都从 chatLines + MIRROR 完整派生绘制列表（全等长、全有序），
  * 不保留跨帧的绘制列表状态。
  *
- * 性能（1.3.3）：派生不再走原版 setChatLine（每次调用都会重新拆行、
- * 一次切频道等于上百次文本拆行），而是按消息 ChatLine 缓存拆行结果，
- * 重写退化为纯引用搬运。缓存随消息被裁自动释放（弱引用），
- * 聊天宽度 / 缩放变化时整体失效。切回「全部」也不再调原版 refreshChat，
- * 同样走缓存重写，避免一次全量重拆。
+ * 性能（1.3.3 起）：派生不再走原版 setChatLine（每次调用都会重新拆行、
+ * 一次切频道等于上百次文本拆行）。每条消息一进聊天栏就拆一次行并缓存
+ * （到达即分流），之后切频道、来新消息触发的重写都只是搬运现成的行。
+ * 缓存随消息被裁自动释放（弱引用），聊天宽度 / 缩放变化时整体失效。
+ * 切回「全部」也不再调原版 refreshChat，同样走缓存重写；
+ * refreshChat 顺带的滚动复位改由本类自己做（settleScroll）。
  */
 public class ChatFilter {
     private static final Logger LOGGER = LogManager.getLogger(ChatChannels.MODID);
 
     private static final int MAX_PENDING = 128;
+    /** 原版 setChatLine 对 drawnChatLines 的上限。 */
+    private static final int MAX_DRAWN_LINES = 100;
     private static final int CH_NONE = 0;
     private static final int CH_CHANGE = 1;
     private static final int CH_RESET = 2;
+    /** 诊断：靠文本猜测（而不是消息记录）定频道的累计次数。 */
+    private static int guessTotal;
 
     /**
      * 与 chatLines 逐行对齐的频道表，下标 0 = 最新一行。
@@ -133,8 +138,13 @@ public class ChatFilter {
         if (target == Channel.ALL) {
             if (switching) {
                 // 从过滤频道切回全部：drawn 里缺被滤掉的行，按缓存整体重建
+                long nanos = System.nanoTime();
                 int shown = rewrite(drawn, all, Channel.ALL);
-                LOGGER.info("channel -> ALL : chatLines={} shown={}", all.size(), shown);
+                settleScroll(chat, switching);
+                applied = Channel.ALL;
+                LOGGER.info("channel -> ALL : chatLines={} shown={} mirror={} pending={} guesses={} took={}us",
+                        all.size(), shown, MIRROR.size(), PENDING.size(), guessTotal,
+                        (System.nanoTime() - nanos) / 1000L);
             }
             applied = Channel.ALL;
             return;
@@ -144,10 +154,32 @@ public class ChatFilter {
         if (!switching && flags == CH_NONE) {
             return;
         }
+        long nanos = System.nanoTime();
         int shown = rewrite(drawn, all, target);
+        settleScroll(chat, switching);
         applied = target;
         if (switching) {
-            LOGGER.info("channel -> {} : chatLines={} shown={}", target, all.size(), shown);
+            LOGGER.info("channel -> {} : chatLines={} shown={} mirror={} pending={} guesses={} took={}us",
+                    target, all.size(), shown, MIRROR.size(), PENDING.size(), guessTotal,
+                    (System.nanoTime() - nanos) / 1000L);
+        }
+    }
+
+    /**
+     * 重写后整理滚动位置。
+     * 原版 refreshChat 会顺带 resetScroll，这里不再走 refreshChat，必须自己复位；
+     * 否则滚轮往上翻过之后再切到行数更少的频道，会停在列表末尾之外，聊天栏看起来是空的。
+     * 不切频道时只做夹取（scroll(0) 会把越界的滚动位置拉回范围内）。
+     */
+    private static void settleScroll(GuiNewChat chat, boolean switching) {
+        try {
+            if (switching) {
+                chat.resetScroll();
+            } else {
+                chat.scroll(0);
+            }
+        } catch (Throwable ignored) {
+            // 滚动位置只是观感问题，不影响过滤本身
         }
     }
 
@@ -156,14 +188,9 @@ public class ChatFilter {
      * 消息被裁掉后缓存条目随弱引用自动消失。
      */
     private static List<Object> partsOf(Object line) {
-        List<Object> cached = SPLIT_CACHE.get(line);
-        if (cached != null) {
-            return cached;
-        }
         GuiNewChat chat = currentChat();
-        Minecraft mc = Minecraft.getMinecraft();
-        List<Object> parts = new ArrayList<Object>();
         try {
+            // 先核对宽度/缩放再查缓存：聊天窗口变了就不能再命中旧结果
             float scale = chat.getChatScale();
             if (scale <= 0.0F) {
                 scale = 1.0F;
@@ -174,14 +201,28 @@ public class ChatFilter {
                 cacheWidth = width;
                 cacheScale = scale;
             }
+        } catch (Throwable ignored) {
+            // 读不到宽度就沿用现有缓存
+        }
+        List<Object> cached = SPLIT_CACHE.get(line);
+        if (cached != null) {
+            return cached;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        List<Object> parts = new ArrayList<Object>();
+        try {
             ChatLine message = (ChatLine) line;
             List<ITextComponent> split = GuiUtilRenderComponents.splitText(
-                    message.getChatComponent(), width, mc.fontRenderer, false, false);
+                    message.getChatComponent(), cacheWidth, mc.fontRenderer, false, false);
             for (ITextComponent part : split) {
                 parts.add(new ChatLine(message.getUpdatedCounter(), part, 0));
             }
+            if (parts.isEmpty()) {
+                parts.add(line);
+            }
         } catch (Throwable t) {
             LOGGER.warn("splitting chat line failed, showing raw message", t);
+            parts.clear();
             parts.add(line);
         }
         SPLIT_CACHE.put(line, parts);
@@ -207,6 +248,10 @@ public class ChatFilter {
                 for (int k = parts.size() - 1; k >= 0; k--) {
                     out.add(parts.get(k));
                 }
+            }
+            // 与原版一致：绘制列表最多保留 100 行，超出部分裁掉最旧的
+            if (out.size() > MAX_DRAWN_LINES) {
+                out.subList(MAX_DRAWN_LINES, out.size()).clear();
             }
             drawn.clear();
             // List<?> 的通配符捕获不接受 addAll，这里元素只会是 ChatLine，强转安全
@@ -261,6 +306,11 @@ public class ChatFilter {
             return CH_CHANGE;
         }
         assignHead(all, added);
+        // 到达即分流：新消息一进聊天栏就把拆行结果算好放进缓存，
+        // 之后不管在哪个频道之间切多少次，都只是搬运现成的行，不再做文本处理。
+        for (int i = 0; i < added; i++) {
+            partsOf(all.get(i));
+        }
         trimTail(lastSize - (size - added));
         lastSize = size;
         lastHead = head;
@@ -340,6 +390,7 @@ public class ChatFilter {
     }
 
     private static Channel guess(Object line) {
+        guessTotal++;
         if (!(line instanceof ChatLine)) {
             return Channel.SYSTEM;
         }
