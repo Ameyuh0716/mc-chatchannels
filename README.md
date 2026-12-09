@@ -9,8 +9,8 @@ Client-side chat channel tabs for Minecraft 1.12.2 — split the chat box into *
 | 用途 | 名称 |
 |---|---|
 | 中文名 | 聊天频道 |
-| 本地构建产物 | `[雨模组][聊天频道]ChatChannels-1.3.0.jar` |
-| GitHub Release 资产 | `ChatChannels-1.3.0.jar`（GitHub 资产名不支持中文，会自动剥离） |
+| 本地构建产物 | `[雨模组][聊天频道]ChatChannels-1.3.1.jar` |
+| GitHub Release 资产 | `ChatChannels-1.3.1.jar`（GitHub 资产名不支持中文，会自动剥离） |
 
 ## 功能 / Features
 
@@ -22,12 +22,15 @@ Client-side chat channel tabs for Minecraft 1.12.2 — split the chat box into *
 
 ## 分类规则 / Classification
 
-- `ChatType.CHAT` → 玩家聊天
-- 其余系统消息 → 系统频道
-- 动作栏（action bar）消息不进聊天栏，直接忽略
-- 形如 `<玩家名> 内容` 的系统消息默认也认作玩家聊天（部分服务器用 tellraw 转发聊天）
-- 中文服务器常见样式会按多个特征判定：`[Lv:4882]` / `【LV.12】` 等级标签 → 玩家；`被○○撂了` / `夺得` / `有奖` / `获得` / `公告` 等系统动词优先生效 → 系统；带称号装饰且含发言冒号 → 玩家；折行后半段的纯口语句子（疑问词或句末标点）→ 玩家
-- 判定开关：`detectAngleBracketChat` / `detectLevelTagChat` / `detectDecorChat` / `detectPlainChat`
+判定链按可靠性从高到低，全部基于真实数据而非猜测符号：
+
+1. **协议类型**：`ChatType.CHAT` 一定是玩家发言
+2. **死亡播报**：以 `[Die]` 开头的行一定是系统播报（如 `[Die][名字] 被○○撂了`）
+3. **在线玩家名单**：从客户端 `NetHandlerPlayClient.getPlayerInfoMap()` 取真实在线玩家名与显示名，文本里出现某个名字、且该名字在**最右冒号**之前 → 玩家发言。这一步不猜 `⚔ ✧ 【半神】` 这些符号是不是装饰，只看名字本身
+4. 原版 `<名字> 内容` → 玩家
+5. 其余 → 系统
+
+因为判定为玩家必须同时满足「含在线玩家名」与「名字+冒号」，`A new OptiFine version is available: HD Ultra G5` 这类既无玩家名、冒号前也非玩家名的行不会误判。
 
 ## 配置 / Config
 
@@ -37,10 +40,9 @@ Client-side chat channel tabs for Minecraft 1.12.2 — split the chat box into *
 |---|---|---|
 | `channel` | `ALL` | 当前频道，可选 `ALL` / `PLAYER` / `SYSTEM` |
 | `showTabs` | `true` | 是否显示频道按钮 |
-| `detectAngleBracketChat` | `true` | 把 `<名字> 内容` 形式的系统消息当作玩家聊天 |
+| `detectAngleBracketChat` | `true` | 把 `<名字> 内容` 形式的消息当作玩家聊天 |
+| `detectOnlinePlayerChat` | `true` | 文本含在线玩家名且位于最右冒号之前时当作玩家聊天 |
 | `detectLevelTagChat` | `true` | 把以 `[Lv:4882]` / `【LV.12】` 开头的消息当作玩家聊天 |
-| `detectDecorChat` | `true` | 带称号装饰且含发言冒号的消息当作玩家聊天 |
-| `detectPlainChat` | `true` | 折行后的纯口语句子（疑问词/句末标点）当作玩家聊天 |
 | `tabX` | `4` | 按钮条水平偏移，正数向右 |
 | `tabY` | `0` | 按钮条垂直偏移，正数向下 |
 
@@ -49,7 +51,7 @@ Client-side chat channel tabs for Minecraft 1.12.2 — split the chat box into *
 ## 安装 / Install
 
 1. 装好 Minecraft Forge 1.12.2（14.23.5.2860 已验证）
-2. 把 `ChatChannels-1.3.0.jar` 放进 `.minecraft/mods`
+2. 把 `ChatChannels-1.3.1.jar` 放进 `.minecraft/mods`
 3. **mods 目录里不要同时存在两份 `chatchannels` 的 jar**，同 modid 重复会让 Forge 拒启
 
 ## 从源码构建 / Build
@@ -59,7 +61,7 @@ export JAVA_HOME=/path/to/jdk8      # 必须 JDK 8，自带 javac
 ./gradlew build --offline
 ```
 
-产物在 `build/libs/[雨模组][聊天频道]ChatChannels-1.3.0.jar`。
+产物在 `build/libs/[雨模组][聊天频道]ChatChannels-1.3.1.jar`。
 
 > 构建时 `gradle.properties` 必须带 `-Dfile.encoding=UTF-8`，否则中文产物名会乱码。
 

@@ -11,7 +11,7 @@ buildscript {
 apply plugin: 'net.minecraftforge.gradle'
 apply plugin: 'eclipse'
 
-version = '1.3.0'
+version = '1.3.1'
 group = 'com.ameyuh.chatchannels'
 archivesBaseName = '[雨模组][聊天频道]ChatChannels'
 
