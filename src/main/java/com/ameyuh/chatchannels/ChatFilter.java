@@ -3,8 +3,6 @@ package com.ameyuh.chatchannels;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.ChatLine;
 import net.minecraft.client.gui.GuiNewChat;
-import net.minecraft.client.gui.GuiUtilRenderComponents;
-import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.text.ITextComponent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
@@ -34,7 +32,11 @@ public class ChatFilter {
     private static final int CH_CHANGE = 1;
     private static final int CH_RESET = 2;
 
-    /** 与 chatLines 逐行对齐的频道表，下标 0 = 最新一行。 */
+    /**
+     * 与 chatLines 逐行对齐的频道表，下标 0 = 最新一行。
+     * 注意 chatLines 是「一条消息一条记录」（完整文本），拆行只发生在 drawnChatLines，
+     * 所以对齐单位是消息，不是视觉行。
+     */
     private static final List<Channel> MIRROR = new ArrayList<Channel>();
     /** 已经收到、但还没在 chatLines 里对上号的消息，最新在末尾。 */
     private static final LinkedList<Record> PENDING = new LinkedList<Record>();
@@ -51,16 +53,13 @@ public class ChatFilter {
     private static Channel applied;
     private static boolean loggedHook;
 
-    /** 一条消息会占用几行。 */
+    /** 一条刚收到、还没进聊天栏的消息。 */
     private static final class Record {
         final Channel channel;
         final String text;
-        int lines;
-        boolean partial;
 
-        Record(Channel channel, int lines, String text) {
+        Record(Channel channel, String text) {
             this.channel = channel;
-            this.lines = lines;
             this.text = text;
         }
     }
@@ -70,26 +69,10 @@ public class ChatFilter {
         if (broken) {
             return;
         }
-        GuiNewChat chat = currentChat();
-        Minecraft mc = Minecraft.getMinecraft();
-        if (chat == null || mc.fontRenderer == null || message == null) {
+        if (message == null) {
             return;
         }
-        int lines;
-        try {
-            float scale = chat.getChatScale();
-            if (scale <= 0.0F) {
-                scale = 1.0F;
-            }
-            int width = MathHelper.floor((float) chat.getChatWidth() / scale);
-            lines = GuiUtilRenderComponents.splitText(message, width, mc.fontRenderer, false, false).size();
-        } catch (Throwable t) {
-            lines = 1;
-        }
-        if (lines <= 0) {
-            return;
-        }
-        PENDING.addLast(new Record(channel, lines, message.getUnformattedText()));
+        PENDING.addLast(new Record(channel, message.getUnformattedText()));
         while (PENDING.size() > MAX_PENDING) {
             PENDING.removeFirst();
         }
@@ -294,10 +277,7 @@ public class ChatFilter {
         }
         if (added == 0) {
             // 头部没变，只可能是中间/尾部有行被裁
-            MIRROR.clear();
-            for (int i = 0; i < all.size(); i++) {
-                MIRROR.add(guess(all.get(i)));
-            }
+            rebuildMirror(all);
             lastSize = size;
             lastHead = head;
             return CH_CHANGE;
@@ -327,25 +307,24 @@ public class ChatFilter {
         }
     }
 
+    /**
+     * 把新增的 added 条消息逐条对上频道：一条消息 = chatLines 一个记录，
+     * 消息记录（PENDING）也是一条对一个，从最新开始配对，靠文本校验。
+     * 旧版按「视觉行数」拆分对齐是错的：chatLines 存完整消息、只有一条记录，
+     * 按行数消费会留下残留的半条记录，导致后续消息被标成上一条的频道，
+     * 表现为切频道瞬间列表是乱的、要等新消息陆续把标签纠正回来。
+     */
     private static void assignHead(List<?> all, int added) {
         int index = 0;
         while (index < added && !PENDING.isEmpty()) {
             Record record = PENDING.peekLast();
-            if (!record.partial && !textMatches(all.get(index), record.text)) {
-                // 这条消息被别的 mod 拦掉了，没进聊天栏
+            if (!textMatches(all.get(index), record.text)) {
+                // 这条消息被别的 mod 拦掉了，没进聊天栏：丢弃
                 PENDING.pollLast();
                 continue;
             }
-            int take = Math.min(record.lines, added - index);
-            for (int k = 0; k < take; k++) {
-                MIRROR.add(index + k, record.channel);
-            }
-            index += take;
-            record.lines -= take;
-            if (record.lines > 0) {
-                record.partial = true;
-                break;
-            }
+            MIRROR.add(index, record.channel);
+            index++;
             PENDING.pollLast();
         }
         while (index < added) {
@@ -357,8 +336,29 @@ public class ChatFilter {
     private static void rebuildMirror(List<?> all) {
         MIRROR.clear();
         for (int i = 0; i < all.size(); i++) {
-            MIRROR.add(guess(all.get(i)));
+            MIRROR.add(labelFor(all.get(i)));
         }
+    }
+
+    /**
+     * 重建整表时的单行归类：先按完整文本从 PENDING 找回频道（可靠），
+     * 找不到才退回按文本猜（可能被装饰名骗）。
+     */
+    private static Channel labelFor(Object line) {
+        if (line instanceof ChatLine) {
+            ITextComponent component = ((ChatLine) line).getChatComponent();
+            String shown = component == null ? null : component.getUnformattedText();
+            if (shown != null && !shown.isEmpty()) {
+                java.util.Iterator<Record> it = PENDING.descendingIterator();
+                while (it.hasNext()) {
+                    Record record = it.next();
+                    if (record.text != null && record.text.equals(shown)) {
+                        return record.channel;
+                    }
+                }
+            }
+        }
+        return guess(line);
     }
 
     private static Channel guess(Object line) {
