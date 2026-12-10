@@ -371,16 +371,21 @@ public class ChatFilter {
     /**
      * 重建整表时的单行归类：先按完整文本从 PENDING 找回频道（可靠），
      * 找不到才退回按文本猜（可能被装饰名骗）。
+     * 聊天栏里的文本可能带着本 mod 的 [HH:mm] 前缀，比对前先剥掉。
      */
     private static Channel labelFor(Object line) {
         if (line instanceof ChatLine) {
             ITextComponent component = ((ChatLine) line).getChatComponent();
             String shown = component == null ? null : component.getUnformattedText();
             if (shown != null && !shown.isEmpty()) {
+                String stripped = ChatTimeTags.original(shown);
                 java.util.Iterator<Record> it = PENDING.descendingIterator();
                 while (it.hasNext()) {
                     Record record = it.next();
-                    if (record.text != null && record.text.equals(shown)) {
+                    if (record.text == null) {
+                        continue;
+                    }
+                    if (record.text.equals(shown) || record.text.equals(stripped)) {
                         return record.channel;
                     }
                 }
@@ -395,7 +400,9 @@ public class ChatFilter {
             return Channel.SYSTEM;
         }
         ITextComponent component = ((ChatLine) line).getChatComponent();
-        return ChatClassifier.classifyText(component == null ? null : component.getUnformattedText());
+        String shown = component == null ? null : component.getUnformattedText();
+        // 分类看原文：[19:42] 前缀没有冒号以外的判定价值，剥掉更保险
+        return ChatClassifier.classifyText(ChatTimeTags.original(shown));
     }
 
     private static boolean textMatches(Object line, String text) {
@@ -410,9 +417,12 @@ public class ChatFilter {
         if (shown == null) {
             return true;
         }
-        String a = text.trim();
         String b = shown.trim();
-        return b.isEmpty() || a.equals(b) || a.startsWith(b);
+        if (ChatTimeTags.isDecorated(shown, text)) {
+            return true;
+        }
+        String a = text.trim();
+        return b.isEmpty() || a.equals(b) || a.startsWith(b) || b.startsWith(a);
     }
 
     private static List<?> allLines(GuiNewChat chat) {

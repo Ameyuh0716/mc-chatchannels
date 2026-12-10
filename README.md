@@ -18,6 +18,7 @@ Client-side chat channel tabs for Minecraft 1.12.2 — split the chat box into *
 - **点击切换**：打开聊天（`T`）后，按钮出现在聊天文字下方、输入条上方的空白带里，不遮挡聊天内容、输入条与快捷栏；关闭聊天（`Esc` / `Enter`）按钮整条隐藏
 - **快捷键**：`F6` 循环切换频道，右上角提示当前频道
 - **不重写聊天栏**：只在渲染前从待绘制列表里剔除不属于当前频道的行，淡出、滚动翻历史、聊天宽度、可点击链接全部保持原版行为；切回「全部」用原版 `refreshChat()` 恢复完整记录，消息不会丢
+- **时间戳**：每条聊天最前面加 `[HH:mm]`（北京时间 UTC+8），颜色可配；行首已带时间样式的消息不重复加
 - **记忆频道**：选择写入 `config/chatchannels.cfg`，下次启动保持
 
 ## 分类规则 / Classification
@@ -45,6 +46,8 @@ Client-side chat channel tabs for Minecraft 1.12.2 — split the chat box into *
 | `detectLevelTagChat` | `true` | 把以 `[Lv:4882]` / `【LV.12】` 开头的消息当作玩家聊天 |
 | `tabX` | `4` | 按钮条水平偏移，正数向右 |
 | `tabY` | `0` | 按钮条垂直偏移，正数向下 |
+| `showTime` | `true` | 每条聊天前加 `[HH:mm]` 时间戳（北京时间） |
+| `timeColor` | `gray` | 时间前缀颜色：`gray` / `dark_gray` / `white` / `yellow` / `gold` / `aqua` / `blue` / `red` / `green` |
 
 位置想微调直接改 `tabX` / `tabY`，重启生效，不需要重新编译。
 

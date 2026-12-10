@@ -51,6 +51,8 @@ public class ChatClassifier {
         if (type == ChatType.GAME_INFO) {
             return;
         }
+        // 记录「原文」的频道：聊天栏里存的是加了时间前缀的文本，
+        // 时间戳通道已经把前缀登记进 ChatTimeTags，对齐时会剥掉再比。
         ChatFilter.record(resolve(type, message.getUnformattedText()), message);
     }
 
